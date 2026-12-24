@@ -1,0 +1,55 @@
+name: Sync fuji formula
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-fuji
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch and verify upstream Formula/fuji.rb
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/maam00/fujikit/main/Formula/fuji.rb -o /tmp/fuji.rb
+          ruby -c /tmp/fuji.rb
+          python3 - <<'PY'
+          import hashlib, re, urllib.request
+          text = open("/tmp/fuji.rb", "r", encoding="utf-8").read()
+          assert text.startswith("class Fuji < Formula\n"), "Unexpected formula header"
+          ver = re.search(r'(?m)^  version "([^"]+)"$', text)
+          url = re.search(r'(?m)^      url "(https://github\.com/maam00/fujikit/releases/download/[^"]+)"$', text)
+          sha = re.search(r'(?m)^      sha256 "([0-9a-f]{64})"$', text)
+          assert ver and url and sha, "Missing version, url, or sha256 in upstream formula"
+          h = hashlib.sha256()
+          with urllib.request.urlopen(url.group(1), timeout=60) as resp:
+              assert resp.status == 200
+              while chunk := resp.read(1 << 20):
+                  h.update(chunk)
+          got = h.hexdigest()
+          assert got == sha.group(1), f"SHA256 mismatch: expected {sha.group(1)}, got {got}"
+          print(f"Verified fuji v{ver.group(1)} ({got})")
+          PY
+
+      - name: Commit and push if updated
+        run: |
+          if cmp -s /tmp/fuji.rb Formula/fuji.rb; then
+            echo "Formula/fuji.rb is already up to date"
+            exit 0
+          fi
+          cp /tmp/fuji.rb Formula/fuji.rb
+          VERSION="$(sed -n 's/^  version "\(.*\)"$/\1/p' Formula/fuji.rb | head -n1)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/fuji.rb
+          git commit -m "Update fuji formula to v${VERSION}"
+          git push origin main
